@@ -1,0 +1,19 @@
+!A = !pto.linx.tile_buf<local, 16x64xf32, blayout=m16>
+!B = !pto.linx.tile_buf<local, 64x16xf32, blayout=n8>
+!D = !pto.linx.tile_buf<local, 16x16xf32, blayout=m16>
+!X = !pto.linx.partition_tensor_view<16x64xf32>
+!W = !pto.linx.partition_tensor_view<64x16xf32>
+!Y = !pto.linx.partition_tensor_view<16x16xf32>
+
+module attributes {pto.target_arch = "linx"} {
+  func.func @mm(%x: !X, %w: !W, %y: !Y) {
+    %left = pto.linx.alloc_tile : !A
+    %right = pto.linx.alloc_tile : !B
+    %out = pto.linx.alloc_tile : !D
+    pto.linx.tload ins(%x : !X) outs(%left : !A)
+    pto.linx.tload ins(%w : !W) outs(%right : !B)
+    pto.linx.tmatmul ins(%left, %right : !A, !B) outs(%out : !D)
+    pto.linx.tstore ins(%out : !D) outs(%y : !Y)
+    return
+  }
+}
