@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add a four-core direct AllGather experiment to WSE-Lite. Compare transfer
+  batches and wait policies with a pyCircuit network, TileSim, and Perfetto
+  traces. See [decision 0009](docs/decisions/0009-allgather-direct.md).
 - Add standalone WSE-Lite replay on pyCircuit for one core or a 40-core mesh.
   The device runs the preloaded program autonomously. Optional output capture
   supports offline verification, statistics and Chrome traces. See
