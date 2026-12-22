@@ -88,13 +88,19 @@ and a static deployment. It does not select an operator by name.
 [Decision 0010](../../../docs/decisions/0010-tile-simulation.md) explains
 the timing assumptions and the replaceable core interface.
 
-Set the pyCircuit environment above. The build also needs Python 3.11 with
-PyYAML and pybind11, an LLVM/MLIR installation with `mlir-tblgen` and shared
-`libMLIR` and `libLLVM`, and a PTOAS checkout containing `include/PTO/IR/Linx`.
-The build compiles the dialect and module verifier directly from that checkout.
-Tested with LLVM 22.1.8, PTOAS `f09cb9d9b` (Linx dialect revision `dc3ecefb9`)
-and the external TileSim snapshot identified in [decision 0009](../../../docs/decisions/0009-allgather-direct.md).
-The latter also records two local SDK build adjustments for macOS.
+Set the pyCircuit environment above. The Tile build needs CMake 3.20 or
+later, Python with development headers, PyYAML and pybind11, and a PTOAS
+checkout containing `include/PTO/IR/Linx`. Install LLVM/MLIR with
+`mlir-tblgen` and the LLVM and MLIR CMake packages. The extension links the
+required components and builds the Linx dialect and verifier from source.
+Static libraries must be position independent. On Linux, configure the
+pyCircuit SDK with `-DCMAKE_POSITION_INDEPENDENT_CODE=ON` before building it.
+
+Tested on Linux ARM64 with Python 3.12, LLVM 22.1.8, PTOAS `f09cb9d9b`
+and the external TileSim snapshot in [decision 0009](../../../docs/decisions/0009-allgather-direct.md).
+With Clang 22, apply the upstream [DenseMap initialization fix](https://github.com/PTO-ISA/pyCircuit/commit/34eebd9efdd108933f7ea77df6936738a3047c8f)
+to the pinned SDK before building. The additional libc++ adjustment in
+decision 0009 applies to macOS.
 
 ```sh
 export PYC_LOCAL_PYTHON=/path/to/venv/bin/python

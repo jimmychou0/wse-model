@@ -24,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Run PTOAS Linx programs and static point-to-point transfers on one Tile
-  simulator with a configurable mesh. See [decision 0010](docs/decisions/0010-tile-simulation.md).
+  simulator with a configurable mesh. The native module uses CMake to link
+  LLVM/MLIR components, including static installations. See [decision 0010](docs/decisions/0010-tile-simulation.md).
 - Add a four-core direct AllGather experiment to WSE-Lite. Compare transfer
   batches and wait policies with a pyCircuit network, TileSim, and Perfetto
   traces. See [decision 0009](docs/decisions/0009-allgather-direct.md).

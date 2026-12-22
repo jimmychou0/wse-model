@@ -23,12 +23,9 @@ for part in dialect op typedef enum; do
       -o "$generated/Linx$file.$ext.inc"
   done
 done
-cpp="$out/behavioral"
-flags=(-shared)
-if [[ $(uname) == Darwin ]]; then flags=(-bundle -undefined dynamic_lookup); fi
-"$CXX" -std=c++20 -O3 -pthread -fPIC -fvisibility=hidden "${flags[@]}" \
-  $("$PYC_LOCAL_PYTHON" -m pybind11 --includes) \
-  -I"$out" -I"$inc" -I"$LLVM_ROOT/include" -I"$PYC_LOCAL_ROOT/include" -I"$cpp" \
-  "$PTOAS_ROOT"/lib/PTO/IR/Linx/{LinxDialect,LinxTypes,LinxVerification}.cpp \
-  tile/{linx,engine}.cpp @"$cpp/sources.rsp" "$PYC_BUILD_DIR/runtime/libpyc6_runtime.a" \
-  -L"$LLVM_ROOT/lib" -Wl,-rpath,"$LLVM_ROOT/lib" -lMLIR -lLLVM -o "$out/tile_native.so"
+
+cmake -S tile -B "$out/native" -DCMAKE_BUILD_TYPE=Release \
+  -DLLVM_DIR="$LLVM_ROOT/lib/cmake/llvm" -DMLIR_DIR="$LLVM_ROOT/lib/cmake/mlir" \
+  -DPython_EXECUTABLE="$(command -v "$PYC_LOCAL_PYTHON")" \
+  -Dpybind11_DIR="$("$PYC_LOCAL_PYTHON" -m pybind11 --cmakedir)" -DOUT="$out"
+cmake --build "$out/native" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
