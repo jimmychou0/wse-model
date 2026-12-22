@@ -1,0 +1,13 @@
+{
+  "status": "assumed",
+  "network": {
+    "columns": 6, "horizontal_first": true, "node_capacity": 1,
+    "payload": 52, "hop": 1, "write": 1, "g_base": 4096, "g_stride": 256
+  },
+  "tile": {
+    "load": 8, "matmul": 4, "store": 4, "publish": 1, "self_copy": 4,
+    "start_distribution": 2, "ready_to_center": 1, "count": 1, "notify": 2,
+    "wait_consume": 0, "issue": 1, "block_store_until_end": true
+  },
+  "delay_last_write": 2
+}
