@@ -78,6 +78,7 @@ nav:
       - "0007 SuperscalarNPU whitepaper": decisions/0007-superscalarnpu-whitepaper.md
       - "0008 WSE-Lite execution boundary": decisions/0008-wse-lite-execution-boundary.md
       - "0009 Four-core direct AllGather": decisions/0009-allgather-direct.md
+      - "0010 Linx Tile simulation": decisions/0010-tile-simulation.md
   - Development:
       - Getting started: development/getting-started.md
       - Testing and gates: development/testing-and-gates.md

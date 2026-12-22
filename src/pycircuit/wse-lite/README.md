@@ -80,6 +80,96 @@ It excludes image preparation, initialization and offline analysis.
   cycle. `scripts/sync_ports.py` generates the fixed pyCircuit ports at build
   time for the selected target.
 
+## Tile simulation from PTOAS Linx IR
+
+Use this target for Matmul, direct AllGather, ring AllGather and other
+straight-line Linx programs. The executable takes a verified Linx module
+and a static deployment. It does not select an operator by name.
+[Decision 0010](../../../docs/decisions/0010-tile-simulation.md) explains
+the timing assumptions and the replaceable core interface.
+
+Set the pyCircuit environment above. The build also needs Python 3.11 with
+PyYAML and pybind11, an LLVM/MLIR installation with `mlir-tblgen` and shared
+`libMLIR` and `libLLVM`, and a PTOAS checkout containing `include/PTO/IR/Linx`.
+The build compiles the dialect and module verifier directly from that checkout.
+Tested with LLVM 22.1.8, PTOAS `f09cb9d9b` (Linx dialect revision `dc3ecefb9`)
+and the external TileSim snapshot identified in [decision 0009](../../../docs/decisions/0009-allgather-direct.md).
+The latter also records two local SDK build adjustments for macOS.
+
+```sh
+export PYC_LOCAL_PYTHON=/path/to/venv/bin/python
+export PTOAS_ROOT=/path/to/PTOAS
+export LLVM_ROOT=/path/to/llvm
+export TILESIM_ROOT=/path/to/tilesim-master
+"$PYC_LOCAL_PYTHON" -m pip install PyYAML 'pybind11>=2.13,<4'
+bash tests/test-tile.sh
+```
+
+This builds the native module once, writes inputs under `build/tile/` and
+checks the 1, 4 and 144 core configurations. Use the same launcher for every
+case. Run from this directory.
+
+```sh
+dir=build/tile/2x2
+./tile-sim "$dir/compute.pto" "$dir/matmul.json" --check
+./tile-sim "$dir/compute.pto" "$dir/direct.json" --trace "$dir/direct.trace.json"
+./tile-sim "$dir/compute.pto" "$dir/ring.json" --trace "$dir/ring.trace.json"
+./tile-sim build/tile/12x12/compute.pto build/tile/12x12/ring.json --check
+bash tools/bench_tile.sh
+```
+
+Open a trace in [Perfetto](https://ui.perfetto.dev/). One display microsecond
+represents one simulated cycle. Inspect the station lanes and a PUT's
+`ready`, `wait_cycles` and `predecessors` fields. Results include all cycles
+from time zero. The four-core example starts communication at cycle 35
+because V can prefetch while the producer runs. Direct delivery finishes
+at 311 and the last Z at 335. The ring finishes its last Z at 357.
+
+The benchmark records the native binary hash, load time, captured run and
+21 rounds of replay without capture. Each sample averages 100 runs on small
+meshes or one run at 144 cores. A run resets all timing and reservations.
+Changing a deployment also incurs load time. `--check` compares all task
+timestamps with interval scheduling before timing. Machine parameters
+are [explicit assumptions](workloads/tile/architecture.json). Use
+`--machine` to select a different profile.
+
+### Supplying a program
+
+[The example generator](workloads/tile/examples.py) only writes inputs.
+Start with [a Linx function](workloads/tile/matmul.pto) and a deployment
+like the following. The loader accepts the verified single-block Local
+FP32 subset. Cross-core placement and synchronization come from JSON.
+
+```json
+{
+  "mesh": [1, 1],
+  "buffers": {"X": [0, 16, 64, 1], "W": [4096, 64, 16, 1], "Y": [8192, 16, 16, 1]},
+  "initial": ["X", "W"],
+  "tasks": [{"core": 0, "call": "mm", "args": ["X", "W", "Y"]}]
+}
+```
+
+- `mesh` gives rows and columns. Physical cores are numbered in row-major
+  order. Each core has the same named views in its own PGAS window.
+  A buffer specifies byte offset, rows, columns and column partition count.
+  For example, `G.2` addresses partition 2 of G. A whole-view read waits
+  for every partition. Initial views are available on every core.
+- `call` binds a Linx function by position. Read and write dependencies
+  follow the operands and the current version of each allocation.
+  A `gates` map can require a named event before using a given argument.
+- `transfer` takes source core, source view, destination core and destination
+  view. Local copies use the core. Remote copies use a PUT. Both views
+  must match in shape. A receiver can forward a partition as soon as
+  its destination write completes.
+- `id` names a completion. `after` lists earlier completions to wait for.
+  A `sync` task names a delay from the machine profile and joins its
+  dependencies. The input order binds versions and breaks ties between
+  equally ready tasks.
+
+The older target below remains a separate four-core, cycle-by-cycle
+reference with strict conflict termination. The commands above never
+invoke that target.
+
 ## Four-core direct AllGather with TileSim
 
 The experimental `allgather` target uses a 2×2 patch, a preloaded PGAS program and
