@@ -1,6 +1,7 @@
 # ruff: noqa: F821, F823, F841, N802
 """Per-output arbitration. Calendar, then PGAS replies, then requests."""
 
+from arbitrate import Arbitrate, Routes, Taken, active
 from config import FIFO_DEPTH, LINK_LATENCY
 from core import CoreStatus, Processor
 from dma import CoreRequests
@@ -13,48 +14,6 @@ import pycircuit as ac
 def NextHop(own: ac.u6, dest: ac.u6) -> ac.u3:
     vertical = 1 if dest < own else (3 if dest > own else 5)
     return 2 if dest[:3] > own[:3] else (4 if dest[:3] < own[:3] else vertical)
-
-
-@ac.struct
-class Routes:
-    local: ac.u3
-    north: ac.u3
-    east: ac.u3
-    south: ac.u3
-    west: ac.u3
-
-
-def matches(a: ac.u3, b: ac.u3) -> ac.u1:
-    return 1 if a == b else 0
-
-
-def active(grant: ac.u5) -> ac.u1:
-    return 1 if grant != 0 else 0
-
-
-@ac.module
-def Arbitrate(routes: Routes, waiting: ac.u5, port: ac.u3, space: ac.u1) -> ac.u5:
-    # Each FIFO head has exactly one XY destination. Independent arbiters
-    # therefore cannot consume the same flit twice.
-    priority: ac.u5 = 31
-    candidates = ac.concat(
-        matches(routes.west, port),
-        matches(routes.south, port),
-        matches(routes.east, port),
-        matches(routes.north, port),
-        matches(routes.local, port),
-    )
-    eligible = waiting & candidates
-    preferred = eligible & priority
-    choices = preferred if preferred != 0 else eligible
-    grant = (choices & (~choices + 1)) if space else 0
-
-    @ac.rule
-    def rotate() -> None:
-        if grant != 0:
-            priority = ~(grant | (grant - 1))
-
-    return grant
 
 
 @ac.struct
@@ -81,11 +40,6 @@ def select_packet(
     packet = east if grant[2:3] else packet
     packet = south if grant[3:4] else packet
     return west if grant[4:5] else packet
-
-
-@ac.module
-def Taken(n: ac.u5, e: ac.u5, s: ac.u5, w: ac.u5, local: ac.u5) -> ac.u5:
-    return n | e | s | w | local
 
 
 @ac.module
@@ -165,7 +119,13 @@ def Channel(
     return view, ready
 
 
-def output(port: ac.u3, rsp: Packet, req: Packet, reply: ac.u1, request: ac.u1) -> Forward:
+def output(
+    port: ac.u3,
+    rsp: Packet,
+    req: Packet,
+    reply: ac.u1,
+    request: ac.u1,
+) -> Forward:
     return Forward(port=port if reply or request else 0, packet=rsp if reply else req)
 
 
@@ -214,9 +174,19 @@ def Station(
     tx, status = Processor(requests, own, net, released, cal_accepted)
     # Credits for the opposite port at each peer. Responses always have a sink.
     rsp_space = ac.concat(
-        ac.four_state("1"), w_space[5:6], s_space[4:5], e_space[7:8], n_space[6:7]
+        ac.four_state("1"),
+        w_space[5:6],
+        s_space[4:5],
+        e_space[7:8],
+        n_space[6:7],
     )
-    req_space = ac.concat(~tx.serving, w_space[1:2], s_space[0:1], e_space[3:4], n_space[2:3])
+    req_space = ac.concat(
+        ~tx.serving,
+        w_space[1:2],
+        s_space[0:1],
+        e_space[3:4],
+        n_space[2:3],
+    )
     # One flit per physical output, even if several VCs have credit.
     available = ac.concat(ac.four_state("1"), ~reserved)
     rsp, rsp_credit = Channel(

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${TILESIM_ROOT:?Set TILESIM_ROOT to the TileSim snapshot}"
+root=$(cd "$(dirname "$0")" && pwd)
+export PYTHONPATH="$root/build/tile:$root:$TILESIM_ROOT${PYTHONPATH:+:$PYTHONPATH}"
+exec "${PYC_LOCAL_PYTHON:-python3}" -B -m tile.cli "$@"

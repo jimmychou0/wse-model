@@ -1,0 +1,19 @@
+{
+  "status": "assumed",
+  "window": 1048576,
+  "issue": 1,
+  "sync": {"launch": 3, "join": 0, "notify": 3},
+  "operations": {
+    "linx.tload": ["TLSU", 8],
+    "linx.tstore": ["TLSU", 4],
+    "linx.tmatmul": ["CUBE", 4],
+    "linx.tadd": ["VEC", 2],
+    "linx.texp": ["VEC", 3],
+    "linx.trowmax": ["VEC", 2],
+    "linx.trowsum": ["VEC", 2],
+    "linx.trowexpandsub": ["VEC", 2],
+    "linx.trowexpanddiv": ["VEC", 2],
+    "copy": ["TLSU", 4],
+    "publish": ["TMU", 1]
+  }
+}

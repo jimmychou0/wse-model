@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Run PTOAS Linx programs with TileSim scheduling, native FP32 execution
+  and a pyCircuit mesh that routes PGAS writes and acknowledgements one
+  flit at a time. The native module supports static LLVM/MLIR installations.
+  See [decision 0010](docs/decisions/0010-tile-simulation.md).
+- Compare five four-core AllGather schedules and a ring relay with Perfetto
+  traces. Check direct and ring transfers on a logical 144-core mesh against
+  independent NumPy results on every core.
+  See [decision 0009](docs/decisions/0009-allgather-direct.md).
 - Add standalone WSE-Lite replay on pyCircuit for one core or a 40-core mesh.
   The device runs the preloaded program autonomously. Optional output capture
   supports offline verification, statistics and Chrome traces. See

@@ -5,7 +5,7 @@ target=soc
 if [[ ${1:-} == --target ]]; then target=${2:?missing target}; shift 2; fi
 case "${1:-}" in
   ""|--emit-only|--sim-only) ;;
-  *) echo "usage: bash build.sh [--target core|soc] [--emit-only|--sim-only]" >&2; exit 2 ;;
+  *) echo "usage: bash build.sh [--target core|soc|tile] [--emit-only|--sim-only]" >&2; exit 2 ;;
 esac
 cli() { stage "$1" "$PYC_LOCAL_PYTHON" -m pycircuit.cli "${@:2}"; }
 out="$PWD/build"
@@ -13,11 +13,14 @@ sources=(config types core/{memory,pgas,pe,dma,core,program,syncport} generated/
 flags=()
 case "$target" in
   core) top=standalone.Core; sources+=(core/standalone); out="$out/core"; flags+=(-DWSE_CORE_ONLY) ;;
-  soc) top=mesh.Mesh; sources+=(calendar/{align,device,tx,rx,reduce,node,calendar,reservation} soc/{router,tile,mesh}) ;;
-  *) echo "expected --target core or soc" >&2; exit 2 ;;
+  soc) top=mesh.Mesh; sources+=(calendar/{align,device,tx,rx,reduce,node,calendar,reservation} soc/{arbitrate,router,tile,mesh}) ;;
+  tile) top=flit.Station; sources=(config soc/{arbitrate,flit}); out="$out/tile" ;;
+  *) echo "expected --target core, soc or tile" >&2; exit 2 ;;
 esac
 mkdir -p "$out/units" "$out/generated"
-"$PYC_LOCAL_PYTHON" scripts/sync_ports.py "$target" "$out/generated/syncsram.py"
+if [[ "$target" == core || "$target" == soc ]]; then
+  "$PYC_LOCAL_PYTHON" scripts/sync_ports.py "$target" "$out/generated/syncsram.py"
+fi
 units=()
 imports=()
 for source in "${sources[@]}"; do
@@ -25,7 +28,7 @@ for source in "${sources[@]}"; do
   dir="$out/units/$unit"
   root="$(dirname "$PWD/model/$source")"
   if [[ "$source" == generated/* ]]; then root="$out/generated"; fi
-  cli "compile-$unit" compile -c "$unit.py" --source-root "$root" "${imports[@]}" -o "$dir" --replace
+  cli "compile-$unit" compile -c "$unit.py" --source-root "$root" ${imports[@]+"${imports[@]}"} -o "$dir" --replace
   units+=("$dir")
   imports+=(-I "$dir")
 done
@@ -38,10 +41,14 @@ stage emit-cpp bash -c '"$PYCIRCUIT_EMITTER" "$1" --input-stage gfir --target cp
   _ "$structure/design.gfir.mlir" "$cpp.json"
 stage unpack "$PYC_LOCAL_PYTHON" "$PYC_LOCAL_ROOT/tests/compiler/lit/CodeGen/Inputs/unpack_bundle.py" "$cpp.json" "$cpp"
 if [[ ${1:-} == --emit-only ]]; then exit 0; fi
-stage compile-driver "$CXX" "${flags[@]}" -O3 -std=c++20 -pthread -I"$PYC_LOCAL_ROOT/include" \
+if [[ "$target" == tile ]]; then
+  stage compile-tile bash tile/build.sh "$out"
+  exit 0
+fi
+stage compile-driver "$CXX" ${flags[@]+"${flags[@]}"} -O3 -std=c++20 -pthread -I"$PYC_LOCAL_ROOT/include" \
   -I"$cpp" driver/driver.cpp @"$cpp/sources.rsp" \
   "$PYC_BUILD_DIR/runtime/libpyc6_runtime.a" -o "$cpp/wse-task"
 if [[ ${1:-} == --sim-only ]]; then exit 0; fi
 # No generated device objects or simulator runtime in the offline executable.
-stage compile-analysis "$CXX" "${flags[@]}" -O3 -std=c++20 -I"$PYC_LOCAL_ROOT/include" \
+stage compile-analysis "$CXX" ${flags[@]+"${flags[@]}"} -O3 -std=c++20 -I"$PYC_LOCAL_ROOT/include" \
   -I"$cpp" analysis/analyze.cpp -o "$cpp/wse-analyze"
