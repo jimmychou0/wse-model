@@ -1,15 +1,13 @@
-"""One port per station, with both routing orders."""
+"""XY unicast through a logical mesh with strided row payloads."""
 
 import pytest
 
-from wse_model.noc.unicast import reserve, stations
+from wse_model.noc.unicast import fragments, stations
 
 pytestmark = pytest.mark.unit
 
 
-def test_injection_waits_for_the_other_senders_forwarding():
-    busy = set()
+def test_xy_paths_and_partial_rows():
     assert stations(0, 3, 2) == [0, 1, 3]
-    assert stations(0, 3, 2, False) == [0, 2, 3]
-    assert reserve(busy, stations(0, 3, 2), 0, 32, 1) == 0
-    assert reserve(busy, stations(1, 2, 2), 0, 32, 1) == 33
+    assert stations(3, 0, 2) == [3, 2, 0]
+    assert list(fragments(2, 64, 52)) == [(0, 52), (52, 12), (64, 52), (116, 12)]

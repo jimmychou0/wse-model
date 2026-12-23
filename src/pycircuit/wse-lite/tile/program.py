@@ -61,23 +61,19 @@ class Program:
     def __init__(self, ir, plan, machine, core_model: CoreModel | None = None):
         if machine["status"] != "assumed":
             raise ValueError("expected an explicitly assumed profile")
-        if machine["station_capacity"] != 1 or machine["admission"] != "reserve_contiguous":
-            raise ValueError("only one shared station port and contiguous bursts are modeled")
+        if set(machine) != {"status", "window", "issue", "sync", "operations"}:
+            raise ValueError("unexpected machine profile keys")
         self.profile = machine
         self.funcs = tile_native.read_linx(str(ir))
         rows, cols = plan["mesh"]
+        self.cols = cols
         self.cores = rows * cols
         self.window = machine["window"]
+        if not 0 < self.window <= 2**32:
+            raise ValueError("PGAS offsets must fit 32 bits")
         self.views = layout(plan["buffers"], self.window)
-        self.engine = tile_native.Engine(
-            rows,
-            cols,
-            machine["payload"],
-            machine["hop"],
-            machine["write"],
-            self.window,
-            machine["horizontal_first"],
-        )
+        self.initial = set(plan["initial"])
+        self.engine = tile_native.Engine(rows, cols, self.window)
         if core_model is None:
             from .tilesim_adapter import TileSimCores
 
@@ -89,7 +85,7 @@ class Program:
         self.writers = {
             (core, part): None
             for core in range(self.cores)
-            for name in plan["initial"]
+            for name in self.initial
             for part in self.views[name].parts
         }
         for command in plan["tasks"]:
@@ -171,6 +167,7 @@ class Program:
                 before = [self.add("issue", core, before, {}, self.profile["issue"])]
             detail = {
                 "function": cmd["call"],
+                "scope": scope,
                 "operands": indices,
                 "shapes": [shapes[i] for i in indices],
             }
@@ -209,7 +206,7 @@ class Program:
                 raise ValueError("tail delay applies only to remote writes")
             done = self.add("copy", src, before, data)
         else:
-            put = [src, address, a.rows, a.cols * 4]
+            put = [src, address, a.rows, a.cols * 4, b.stride]
             done = self.add("PUT", src, before, data, cmd.get("delay", 0), put)
         # The transfer holds its source view until its destination is visible.
         self.commit(reads, writes, done, done)
@@ -225,13 +222,29 @@ class Program:
             done = self.transfer(cmd, deps)
         else:
             done = self.add(
-                "sync", cmd["core"], deps, {"name": cmd["id"]}, self.profile["sync"][cmd["sync"]]
+                "sync",
+                cmd["core"],
+                deps,
+                {"name": cmd["id"]},
+                self.profile["sync"][cmd["sync"]],
             )
         if "id" in cmd:
             if cmd["id"] in self.ids:
                 raise ValueError("duplicate task id")
             self.ids[cmd["id"]] = done
 
-    def run(self, *, intervals=False, capture=True):
+    def run(self, *, inputs, capture=True):
+        """Execute FP32 inputs stacked by physical core on a fresh network."""
+        if set(inputs) != self.initial:
+            raise ValueError(f"expected inputs {sorted(self.initial)}")
         self.core_model.reset()
-        return self.engine.run(self.core_model.schedule, intervals, capture)
+        values = tile_native.Values(
+            self.cores,
+            self.window,
+            self.views,
+            self.tasks,
+            inputs,
+        )
+        result = self.engine.run(self.core_model.schedule, capture, values)
+        self.outputs = values.outputs
+        return result

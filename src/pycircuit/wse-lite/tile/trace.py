@@ -25,7 +25,13 @@ def export(program, times, path):
                     }
                 )
             events.append(
-                {"ph": "M", "name": "thread_name", "pid": pid, "tid": tid, "args": {"name": label}}
+                {
+                    "ph": "M",
+                    "name": "thread_name",
+                    "pid": pid,
+                    "tid": tid,
+                    "args": {"name": label},
+                }
             )
             tracks[key] = (pid, tid)
         return tracks[key]
@@ -52,15 +58,6 @@ def export(program, times, path):
         if op == "PUT":
             lane = "PGAS PUT"
             name = f"{core} → {data['destination']} · {data['target']}"
-            route = program.engine.path(i)
-            width = program.profile["payload"]
-            beats = data["rows"] * ((data["row_bytes"] + width - 1) // width)
-            for offset, node in enumerate(route):
-                at = start + offset * program.profile["hop"]
-                role = "inject" if offset == 0 else "eject" if node == route[-1] else "forward"
-                span(
-                    track(node, "NoC station"), role, at, at + beats, {"task": i, "transfer": name}
-                )
         ends = lane_ends.setdefault((core, lane), [])
         slot = next((j for j, until in enumerate(ends) if until <= start), len(ends))
         if slot == len(ends):
@@ -82,6 +79,25 @@ def export(program, times, path):
             },
         )
         positions[i] = loc
+    # Only observed transfers consume port cycles. FIFO stalls appear as gaps.
+    ports = ("north", "east", "south", "west", "write", "ack")
+    for tick, node, side, task, offset, size, reply, tail in program.engine.flits():
+        name = ports[side] if side >= 4 else ("reply" if reply else "data")
+        span(
+            track(node, "NoC " + ports[side]),
+            name,
+            tick,
+            tick + 1,
+            {
+                "task": task,
+                "port": ports[side],
+                "offset": offset,
+                "size": size,
+                "reply": reply,
+                "tail": tail,
+            },
+        )
+
     for i, task in enumerate(program.tasks):
         for dep in task.deps:
             if (

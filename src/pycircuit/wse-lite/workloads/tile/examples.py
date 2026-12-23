@@ -135,7 +135,7 @@ def write_examples(directory, rows, cols):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--mesh", type=int, nargs=2, default=(2, 2))
+    parser.add_argument("--mesh", type=int, nargs=2, default=(12, 12))
     args = parser.parse_args()
     names = write_examples(args.directory, *args.mesh)
     sys.stdout.write("\n".join(names) + "\n")

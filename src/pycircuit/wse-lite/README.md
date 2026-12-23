@@ -14,7 +14,7 @@ bash test.sh --no-build --case workloads/ffn_allgather --trace build/ffn.json
 bash test.sh --no-build --case workloads/ffn_allgather --clock-only
 ```
 
-## Execution boundary
+## Execution boundary for core and soc replay
 
 [Decision 0008](../../../docs/decisions/0008-wse-lite-execution-boundary.md)
 assigns all microarchitectural state transitions to the pyCircuit device.
@@ -89,7 +89,7 @@ and a static deployment. It does not select an operator by name.
 the timing assumptions and the replaceable core interface.
 
 Set the pyCircuit environment above. The Tile build needs CMake 3.20 or
-later, Python with development headers, PyYAML and pybind11, and a PTOAS
+later, Python with development headers, NumPy, PyYAML, pybind11 and a PTOAS
 checkout containing `include/PTO/IR/Linx`. Install LLVM/MLIR with
 `mlir-tblgen` and the LLVM and MLIR CMake packages. The extension links the
 required components and builds the Linx dialect and verifier from source.
@@ -107,37 +107,60 @@ export PYC_LOCAL_PYTHON=/path/to/venv/bin/python
 export PTOAS_ROOT=/path/to/PTOAS
 export LLVM_ROOT=/path/to/llvm
 export TILESIM_ROOT=/path/to/tilesim-master
-"$PYC_LOCAL_PYTHON" -m pip install PyYAML 'pybind11>=2.13,<4'
+"$PYC_LOCAL_PYTHON" -m pip install numpy PyYAML 'pybind11>=2.13,<4'
 bash tests/test-tile.sh
 ```
 
-This builds the native module once, writes inputs under `build/tile/` and
-checks the 1, 3, 4 and 144 core configurations. Use the same launcher for every
-case. Run from this directory.
+The target is **144 active cores**. The test uses a uniform 12×12 logical
+mesh and makes no claim about physical reticle boundaries or inter-reticle
+link timing. The full suite builds one native module, then checks Softmax,
+a three-core receive/add/forward chain, and 1, 4 and 144 core deployments.
+Use `bash tests/test-tile.sh --quick` to omit only the 144-core runs.
+Use `--no-build` before `--quick` to reuse an existing build.
+
+Run from this directory. The example generator defaults to 12×12.
+A deployment change needs no rebuild.
 
 ```sh
-dir=build/tile/2x2
-./tile-sim "$dir/compute.pto" "$dir/matmul.json" --check
-./tile-sim "$dir/compute.pto" "$dir/direct.json" --trace "$dir/direct.trace.json"
-./tile-sim "$dir/compute.pto" "$dir/ring.json" --trace "$dir/ring.trace.json"
-./tile-sim build/tile/12x12/compute.pto build/tile/12x12/ring.json --check
+dir=build/tile/12x12
+"$PYC_LOCAL_PYTHON" workloads/tile/examples.py "$dir"
+./tile-sim "$dir/compute.pto" "$dir/direct.json" --check --outputs "$dir/direct.npz"
+./tile-sim "$dir/compute.pto" "$dir/ring.json" --check --outputs "$dir/ring.npz"
 bash tools/bench_tile.sh
 ```
 
-Open a trace in [Perfetto](https://ui.perfetto.dev/). One display microsecond
-represents one simulated cycle. Inspect the station lanes and a PUT's
-`ready`, `wait_cycles` and `predecessors` fields. Results include all cycles
-from time zero. The four-core example starts communication at cycle 35
-because V can prefetch while the producer runs. Direct delivery finishes
-at 311 and the last Z at 335. The ring finishes its last Z at 357.
+### Simulation and checks
 
-The benchmark records the native binary hash, load time, captured run and
-21 rounds of replay without capture. Each sample averages 100 runs on small
-meshes or one run at 144 cores. A run resets all timing and reservations.
-Changing a deployment also incurs load time. `--check` compares all task
-timestamps with interval scheduling before timing. Machine parameters
-are [explicit assumptions](workloads/tile/architecture.json). Use
-`--machine` to select a different profile.
+- The [TileSim adapter](tile/tilesim_adapter.py) schedules Tile resources.
+  At completion the [C++ executor](tile/values.hpp) runs FP32 operations.
+  The [profile](workloads/tile/architecture.json) supplies assumed operation
+  and synchronization costs. The matrix multiply latency stays fixed even
+  when K changes. Use `--machine` to load another profile.
+- The [pyCircuit station](model/soc/flit.py) splits each PUT into at most
+  52 bytes per flit within a row. Each station uses the [same arbiter](model/soc/arbitrate.py)
+  as the original Router, XY forwarding, separate request and reply queues,
+  and backpressure. [Network constants](model/config.py) are build inputs.
+  The PUT endpoint adapts PR #6 for strided views and 16-bit logical core IDs.
+  It allows eight outstanding PUTs per source. It omits GET and Calendar.
+- The generated network carries the identity, byte range and address of
+  each flit. The executor holds the source data stable and copies those
+  bytes on each actual destination write. The visible tail releases readers.
+  An ACK travels back to the source and releases a slot. `cycles` ends at
+  the final task, `drained` includes outstanding ACKs. `sum_put_wait_cycles`
+  adds the per-command waits for source acceptance across all cores.
+- `--inputs` reads an NPZ with one float32 array per initial view, shaped
+  `[cores, rows, cols]`. Without it the launcher generates seed-42 inputs.
+  `--outputs` saves all written root buffers in that format. Uninitialized
+  elements remain NaN. `--check` tests causality, remote byte counts and
+  ACK counts. `--expected` additionally compares named arrays from a reference
+  NPZ with relative tolerance 1e-5 and absolute tolerance 1e-6.
+- The [test oracle](tests/numerical.py) computes Y, G and Z independently
+  from the original operands. It compares every FP32 element exactly on
+  the supplied matrix workloads and uses tolerance for Softmax.
+  The benchmark checks all saved arrays, reports load and execution times
+  separately and records the native module hash. It runs each large case
+  once and replays small cases three times with tracing disabled. All
+  executions use identical network and numerical semantics.
 
 ### Supplying a program
 
@@ -183,22 +206,28 @@ lists the source and destination of each transfer.
 
 | Deployment | Schedule | Last remote write | Last Z |
 | --- | --- | ---: | ---: |
-| `direct-serial.json` | 12 batches, one transfer each | 447 | 471 |
-| `direct.json` | 8 batches, local wait | 311 | 335 |
-| `direct-paired.json` | 6 batches, paired diagonal transfers | 307 | 331 |
-| `direct-group-wait.json` | 8 batches, group wait | 311 | 335 |
-| `direct-delayed-write.json` | 8 batches, final write delayed by 2 cycles | 313 | 337 |
+| `direct-serial.json` | 12 batches, one transfer each | 459 | 483 |
+| `direct.json` | 8 batches, local wait | 319 | 343 |
+| `direct-paired.json` | 6 batches, paired diagonal transfers | 247 | 271 |
+| `direct-group-wait.json` | 8 batches, group wait | 319 | 343 |
+| `direct-delayed-write.json` | 8 batches, final write delayed by 2 cycles | 321 | 345 |
 
 Times include the 35 cycles before communication starts.
-[Decision 0009](../../../docs/decisions/0009-allgather-direct.md) gives
-the per-core times relative to launch. In the six-batch case, both
-diagonal pairs request overlapping station use. The simulator delays
-one sender in each pair by 33 cycles and delivers all 12 writes.
-
-After building once, run any deployment with the same launcher.
-The benchmark above also writes traces for all five comparisons.
+[Decision 0009](../../../docs/decisions/0009-allgather-direct.md) lists when
+each core can read G. In the six-batch case, the two diagonal transfers
+share routers but use different outputs and can advance together.
 
 ```sh
 dir=build/tile/2x2
-./tile-sim "$dir/compute.pto" "$dir/direct-paired.json" --check --trace "$dir/direct-paired.trace.json"
+"$PYC_LOCAL_PYTHON" workloads/tile/examples.py "$dir" --mesh 2 2
+./tile-sim "$dir/compute.pto" "$dir/direct-paired.json" --check \
+  --trace "$dir/direct-paired.trace.json" --flits --outputs "$dir/paired.npz"
 ```
+
+Open the trace in [Perfetto](https://ui.perfetto.dev/). One displayed
+microsecond represents one simulated cycle. `--trace` shows tasks and
+dependency flows. `--flits` adds actual port activity (`data`, `reply`),
+destination writes (`write`) and ACK receipts (`ack`). The four-core
+trace contains 384 data writes and 12 ACK receipts. Full port traces for
+144 cores can contain millions of events, so the benchmark records those
+lanes only for small meshes.

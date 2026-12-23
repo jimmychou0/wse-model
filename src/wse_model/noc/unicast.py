@@ -1,27 +1,21 @@
-"""Independent beat-level reference for contiguous point-to-point transfers."""
+"""Independent XY path and row fragmentation references for PGAS PUTs."""
 
 
-def stations(source, destination, columns, horizontal_first=True):
+def stations(source, destination, columns):
     y, x = divmod(source, columns)
     row, col = divmod(destination, columns)
     path = [source]
-    for horizontal in (horizontal_first, not horizontal_first):
-        if horizontal:
-            while x != col:
-                x += 1 if x < col else -1
-                path.append(y * columns + x)
-        else:
-            while y != row:
-                y += 1 if y < row else -1
-                path.append(y * columns + x)
+    while x != col:
+        x += 1 if x < col else -1
+        path.append(y * columns + x)
+    while y != row:
+        y += 1 if y < row else -1
+        path.append(y * columns + x)
     return path
 
 
-def reserve(busy, path, ready, beats, hop):
-    """Try every injection cycle against individual station samples."""
-    uses = [(node, i * hop + beat) for i, node in enumerate(path) for beat in range(beats)]
-    start = ready
-    while any((node, start + offset) in busy for node, offset in uses):
-        start += 1
-    busy.update((node, start + offset) for node, offset in uses)
-    return start
+def fragments(rows, row_bytes, payload):
+    """Yield packed byte offsets and lengths without crossing row boundaries."""
+    for row in range(rows):
+        for col in range(0, row_bytes, payload):
+            yield row * row_bytes + col, min(row_bytes - col, payload)

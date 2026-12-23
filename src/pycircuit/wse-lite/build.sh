@@ -13,8 +13,8 @@ sources=(config types core/{memory,pgas,pe,dma,core,program,syncport} generated/
 flags=()
 case "$target" in
   core) top=standalone.Core; sources+=(core/standalone); out="$out/core"; flags+=(-DWSE_CORE_ONLY) ;;
-  soc) top=mesh.Mesh; sources+=(calendar/{align,device,tx,rx,reduce,node,calendar,reservation} soc/{router,tile,mesh}) ;;
-  tile) top=hop.Hop; sources=(soc/hop); out="$out/tile" ;;
+  soc) top=mesh.Mesh; sources+=(calendar/{align,device,tx,rx,reduce,node,calendar,reservation} soc/{arbitrate,router,tile,mesh}) ;;
+  tile) top=flit.Station; sources=(config soc/{arbitrate,flit}); out="$out/tile" ;;
   *) echo "expected --target core, soc or tile" >&2; exit 2 ;;
 esac
 mkdir -p "$out/units" "$out/generated"
