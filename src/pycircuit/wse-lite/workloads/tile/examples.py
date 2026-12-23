@@ -2,15 +2,21 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 
 def matmul(rows, cols):
+    cores = range(rows * cols)
     return {
         "mesh": [rows, cols],
-        "buffers": {"X": [0, 16, 64, 1], "W": [4096, 64, 16, 1], "Y": [8192, 16, 16, 1]},
+        "buffers": {
+            "X": [0, 16, 64, 1],
+            "W": [4096, 64, 16, 1],
+            "Y": [8192, 16, 16, 1],
+        },
         "initial": ["X", "W"],
-        "tasks": [{"core": r, "call": "mm", "args": ["X", "W", "Y"]} for r in range(rows * cols)],
+        "tasks": [{"core": r, "call": "mm", "args": ["X", "W", "Y"]} for r in cores],
     }
 
 
@@ -37,7 +43,8 @@ def exchange(rows, cols, *, ring=False, batches=None, group=False, delay=0):
     def send(src, dst, origin, after):
         name = f"{origin}-to-{dst}"
         source = "Y" if origin == src else f"G.{origin}"
-        tasks.append({"id": name, "transfer": [src, source, dst, f"G.{origin}"], "after": [after]})
+        transfer = [src, source, dst, f"G.{origin}"]
+        tasks.append({"id": name, "transfer": transfer, "after": [after]})
         incoming[dst].append(name)
         return name
 
@@ -45,10 +52,10 @@ def exchange(rows, cols, *, ring=False, batches=None, group=False, delay=0):
         previous = "launch"
         for index, batch in enumerate(batches):
             sent = [send(s, d, s, previous) for s, d in batch]
+            if delay and index == len(batches) - 1:
+                tasks[-1]["delay"] = delay
             previous = f"batch-{index}"
             tasks.append({"id": previous, "core": 0, "sync": "join", "after": sent})
-        if delay:
-            tasks[-2]["delay"] = delay
     else:
         # Circular shift order. A relay reads the received partition, so its
         # readiness comes from the predecessor's actual destination write.
@@ -99,19 +106,30 @@ def write_examples(directory, rows, cols):
             before, body = ir.split("module attributes")
             consumer = body[body.index("  func.func") : body.rfind("}")]
             names = ("A", "B", "D", "X", "W", "Y")
-            aliases = before.replace("64xf32", f"{16 * n}xf32").replace("64x16x", f"{16 * n}x16x")
+            aliases = before.replace("64xf32", f"{16 * n}xf32")
+            aliases = aliases.replace("64x16x", f"{16 * n}x16x")
             for name in names:
                 aliases = aliases.replace("!" + name, "!wide" + name)
                 consumer = consumer.replace("!" + name, "!wide" + name)
-            ir = aliases + ir[: ir.rfind("}")] + consumer.replace("@mm", "@consume") + "}\n"
-        batches = None
+            consumer = consumer.replace("@mm", "@consume")
+            ir = aliases + ir[: ir.rfind("}")] + consumer + "}\n"
         if (rows, cols) == (2, 2):
-            batches = json.loads((Path(__file__).parents[1] / "allgather/batches.json").read_text())
-        plans["direct"] = exchange(rows, cols, batches=batches)
+            schedule = Path(__file__).with_name("allgather-batches.json")
+            batches = json.loads(schedule.read_text())
+            serial = [[pair] for batch in batches for pair in batch]
+            paired = batches[:4] + [batches[4] + batches[5], batches[6] + batches[7]]
+            plans["direct"] = exchange(rows, cols, batches=batches)
+            plans["direct-serial"] = exchange(rows, cols, batches=serial)
+            plans["direct-paired"] = exchange(rows, cols, batches=paired)
+            plans["direct-group-wait"] = exchange(2, 2, batches=batches, group=True)
+            plans["direct-delayed-write"] = exchange(2, 2, batches=batches, delay=2)
+        else:
+            plans["direct"] = exchange(rows, cols)
         plans["ring"] = exchange(rows, cols, ring=True)
     (directory / "compute.pto").write_text(ir)
     for name, plan in plans.items():
         (directory / f"{name}.json").write_text(json.dumps(plan, indent=2) + "\n")
+    return list(plans)
 
 
 if __name__ == "__main__":
@@ -119,4 +137,5 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--mesh", type=int, nargs=2, default=(2, 2))
     args = parser.parse_args()
-    write_examples(args.directory, *args.mesh)
+    names = write_examples(args.directory, *args.mesh)
+    sys.stdout.write("\n".join(names) + "\n")

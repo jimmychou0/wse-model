@@ -97,10 +97,10 @@ Static libraries must be position independent. On Linux, configure the
 pyCircuit SDK with `-DCMAKE_POSITION_INDEPENDENT_CODE=ON` before building it.
 
 Tested on Linux ARM64 with Python 3.12, LLVM 22.1.8, PTOAS `f09cb9d9b`
-and the external TileSim snapshot in [decision 0009](../../../docs/decisions/0009-allgather-direct.md).
+and the external TileSim snapshot in [decision 0010](../../../docs/decisions/0010-tile-simulation.md).
 With Clang 22, apply the upstream [DenseMap initialization fix](https://github.com/PTO-ISA/pyCircuit/commit/34eebd9efdd108933f7ea77df6936738a3047c8f)
 to the pinned SDK before building. The additional libc++ adjustment in
-decision 0009 applies to macOS.
+decision 0010 applies to macOS.
 
 ```sh
 export PYC_LOCAL_PYTHON=/path/to/venv/bin/python
@@ -112,7 +112,7 @@ bash tests/test-tile.sh
 ```
 
 This builds the native module once, writes inputs under `build/tile/` and
-checks the 1, 4 and 144 core configurations. Use the same launcher for every
+checks the 1, 3, 4 and 144 core configurations. Use the same launcher for every
 case. Run from this directory.
 
 ```sh
@@ -166,137 +166,39 @@ FP32 subset. Cross-core placement and synchronization come from JSON.
 - `transfer` takes source core, source view, destination core and destination
   view. Local copies use the core. Remote copies use a PUT. Both views
   must match in shape. A receiver can forward a partition as soon as
-  its destination write completes.
+  its destination write completes. An optional `delay` on a remote transfer
+  adds cycles before the final write becomes visible.
 - `id` names a completion. `after` lists earlier completions to wait for.
   A `sync` task names a delay from the machine profile and joins its
   dependencies. The input order binds versions and breaks ties between
   equally ready tasks.
 
-The older target below remains a separate four-core, cycle-by-cycle
-reference with strict conflict termination. The commands above never
-invoke that target.
+### Four-core AllGather workloads
 
-## Four-core direct AllGather with TileSim
+The [example generator](workloads/tile/examples.py) writes five direct
+deployments under `build/tile/2x2/`. They share `compute.pto` and the same
+machine profile. Only the batch boundaries, wait scope or final write delay
+change. The [eight-batch input](workloads/tile/allgather-batches.json)
+lists the source and destination of each transfer.
 
-The experimental `allgather` target uses a 2×2 patch, a preloaded PGAS program and
-a separate TileSim event timeline. See [decision 0009](../../../docs/decisions/0009-allgather-direct.md)
-for the scope and uncalibrated assumptions. The existing core and SoC targets
-keep their execution models.
+| Deployment | Schedule | Last remote write | Last Z |
+| --- | --- | ---: | ---: |
+| `direct-serial.json` | 12 batches, one transfer each | 447 | 471 |
+| `direct.json` | 8 batches, local wait | 311 | 335 |
+| `direct-paired.json` | 6 batches, paired diagonal transfers | 307 | 331 |
+| `direct-group-wait.json` | 8 batches, group wait | 311 | 335 |
+| `direct-delayed-write.json` | 8 batches, final write delayed by 2 cycles | 313 | 337 |
 
-Use Python 3.11 with PyYAML, the built SDK above and the extracted TileSim
-snapshot. The adapter imports its `core.backend.evaluation` package directly.
-Run from this directory.
+Times include the 35 cycles before communication starts.
+[Decision 0009](../../../docs/decisions/0009-allgather-direct.md) gives
+the per-core times relative to launch. In the six-batch case, both
+diagonal pairs request overlapping station use. The simulator delays
+one sender in each pair by 33 cycles and delivers all 12 writes.
 
-```sh
-export PYCIRCUIT_ROOT=/path/to/pyCircuit
-export PYC_LOCAL_PYTHON=/path/to/venv/bin/python
-export TILESIM_ROOT=/path/to/tilesim-master
-bash tests/test-allgather.sh
-```
-
-The test builds `direct.AllGather` through GFIR and the behavioral C++ emitter.
-Each run compares clock-only and recorded termination, checks each cycle
-against an independent path expansion, then schedules consumers from recorded
-destination writes.
-
-Each core sends its tile to three peers, for 12 unicast transfers in total.
-A batch starts one or two transfers together. The next batch starts after
-all writes in the current batch are visible.
-The [eight-batch schedule](workloads/allgather/batches.json)
-pairs the first eight transfers and sends the four diagonal transfers
-individually. The six-batch schedule also pairs the diagonal transfers.
-The hardware still forwards each transfer by destination address.
-
-With a local wait, a core can load G once its own three remote writes are
-visible and the notification arrives. With a group wait, every core waits
-for all 12 writes. Under [the example assumptions](workloads/allgather/assumptions.json),
-the following times are measured in cycles from the common launch S.
-
-| Schedule | Wait | Last remote write | Core 3 TLOAD G | Last Z |
-| --- | --- | ---: | ---: | ---: |
-| 12 batches, one transfer at a time | Local | 412 | 311 | 436 |
-| 8 batches, diagonal transfers sent individually | Local | 276 | 175 | 300 |
-| 6 batches, two transfers per batch | Local | Node conflict at 138 | — | — |
-| 8 batches, same transfers | Group | 276 | 280 | 300 |
-| 8 batches, final write delayed by 2 cycles | Local | 278 | 175 | 302 |
-
-In batch 5 of the six-batch schedule, 0 → 3 and 1 → 2 each need to
-forward through the other sender's node. Injection and forwarding exceed
-the assumed capacity at (0,0) and (0,1). The simulation stops at the first
-conflict. It does not estimate a completion time for this schedule.
-
-Inspect `build/allgather/results/summary.json` for all ranks, each flow's first
-destination offset and fault details. The CSV columns for injection, forwarding
-and ejection are node bit masks. Each write records its source byte offset,
-absolute destination address, payload size and tail flag. TileSim event files
-(`*.tiles.json`) use absolute cycles. Subtract the case's `S` for comparison
-with the CSV and the table. The two wait policies for eight batches
-reuse the same `8-batches-local-wait.csv`.
-
-To try another compiler schedule, supply a JSON list of batches in
-[the example format](workloads/allgather/batches.json). Include each of the twelve
-ordered pairs once and at most two transfers per batch, with distinct sources
-and destinations. To calibrate the model separately, pass a copy of the
-assumptions file. Custom runs retain the cycle and conservation checks and
-skip the fixed example's golden times.
+After building once, run any deployment with the same launcher.
+The benchmark above also writes traces for all five comparisons.
 
 ```sh
-bash tests/test-allgather.sh --no-build --batches workloads/allgather/batches.json --out build/allgather/custom
-bash tests/test-allgather.sh --no-build --profile workloads/allgather/assumptions.json --out build/allgather/profile
+dir=build/tile/2x2
+./tile-sim "$dir/compute.pto" "$dir/direct-paired.json" --check --trace "$dir/direct-paired.trace.json"
 ```
-
-### Inspecting the AllGather timeline in Perfetto
-
-Open `build/allgather/results/8-batches-local-wait.trace.json` in [Perfetto](https://ui.perfetto.dev/)
-with **Open trace file**, then expand all track groups. Each verification
-case exports a Chrome JSON trace from its recorded NoC and TileSim events.
-The display uses **1 µs per simulated cycle**. With the example profile,
-launch S appears at 44 µs. Select a slice to inspect its cycle offsets from
-S. A NoC sample at cycle t covers the interval from S + t − 1 to S + t.
-
-- **NoC A/B** span first injection through tail visibility or a fault.
-  The four node tracks show injection, forwarding and ejection separately.
-- **Core 0–3** show Tile operations and waits. The TileSim control tracks
-  show publication, issue and synchronization. Select a PUT to follow
-  its dependency into the receiver or the group barrier.
-- Compare Core 3's `TLOAD G` with `8-batches-group-wait.trace.json`.
-  With local waits, Core 3 starts its load 105 cycles earlier and then
-  waits for permission to store from S + 190 to S + 276. The last core
-  still finishes at S + 300.
-- Open `6-batches-local-wait.trace.json` to inspect both `CONFLICT` slices
-  at S + 138.
-
-The verification run exports traces outside the compiler search benchmark.
-Use the benchmark below for elapsed host time.
-
-### Measuring compiler search throughput
-
-After building the current target, run the benchmark from this directory
-with the same environment. The default uses 1,000 distinct permutations of
-the eight batches in the example schedule. Each plan sends all twelve
-transfers. The benchmark rotates run order and measures 21 rounds after
-a warmup for each mode.
-
-```sh
-bash tests/test-allgather.sh --no-build --bench --count 1000 --rounds 21
-```
-
-| Mode | TileSim | pyCircuit network |
-| --- | --- | --- |
-| `fresh` | New graph and producer schedule per candidate | One step per cycle |
-| `cycles` | Reuse the graph and state at S | One step per cycle |
-| `events` | Same reuse, reschedule consumers on every candidate | Visit possible contention and completion times |
-
-Each mode runs one C++ process per set of plans, resetting the component
-between images. Results must agree on sampled tail and fault records and all
-rank timings. The `wall` section of `build/allgather/bench/timing.json` includes
-image construction, device process startup, preload, execution, boundary
-record I/O, decoding and TileSim scoring. It excludes Python imports, candidate
-generation, compilation, comparisons and file export. P95 is over whole batches.
-The original verification command retains full CSV and per-byte checking.
-
-For custom plans, `analysis.allgather_batch.score(plans, config)` takes a list of
-batch tables and one assumptions dictionary. It returns results in order,
-timing statistics, and the device's boundary records. A conflict has no
-completion score. Only reuse a producer schedule when the workload, resource
-model and wait scope are fixed. See [the event assumptions](../../../docs/decisions/0009-allgather-direct.md).

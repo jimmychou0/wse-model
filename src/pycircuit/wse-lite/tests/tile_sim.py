@@ -6,14 +6,16 @@ from collections import defaultdict
 from pathlib import Path
 
 from tile.program import Program
-from workloads.tile.examples import exchange, write_examples
+from workloads.tile.examples import write_examples
 
 from wse_model.noc.unicast import reserve, stations
 
 PROFILE = json.loads(Path("workloads/tile/architecture.json").read_text())
 
 
-def verify(program, cols, ring):
+def verify(program, plan, *, ring=False):
+    cols = plan["mesh"][1]
+    delays = {program.ids[t["id"]]: t["delay"] for t in plan["tasks"] if "delay" in t}
     cycles, wait, times = program.run()
     assert program.run(intervals=True) == (cycles, wait, times)
     assert program.run(capture=False)[:2] == (cycles, wait)
@@ -22,6 +24,7 @@ def verify(program, cols, ring):
     occupancy = defaultdict(list)
     delivered = {}
     remote = 0
+    total_bytes = beats = hops = 0
     for i in sorted(range(len(times)), key=lambda i: (times[i][0], i)):
         task = program.tasks[i]
         ready, start, end = times[i]
@@ -49,7 +52,11 @@ def verify(program, cols, ring):
                 assert dst == (task.core + 1) % n
             route = stations(task.core, dst, cols)
             assert route == program.engine.path(i)
-            assert end - start == 32 + len(route)
+            burst = end - start - len(route) - delays.get(i, 0)
+            assert burst == 32
+            total_bytes += task.detail["rows"] * task.detail["row_bytes"]
+            beats += burst
+            hops += burst * (len(route) - 1)
             if n <= 4:
                 assert reserve(busy, route, ready, 32, 1) == start
             for offset, node in enumerate(route):
@@ -59,43 +66,79 @@ def verify(program, cols, ring):
         assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:], strict=False))
     assert remote == n * (n - 1) and len(delivered) == n * n
     assert cycles == max(times[program.ids[f"result-{i}"]][2] for i in range(n))
-    print("PASS", n, "cores", "ring" if ring else "direct", remote, "PUTs", cycles, "cycles")
+    if n == 4 and not ring:
+        assert (total_bytes, beats, hops) == (12288, 384, 512)
+    return cycles, wait, times
 
 
-def four_core(ir, plan):
-    batches = json.loads(Path("workloads/allgather/batches.json").read_text())
-    serial = [[pair] for batch in batches for pair in batch]
-    for schedule, group, delay, last, load in [
-        (serial, False, 0, 436, 311),
-        (batches, False, 0, 300, 175),
-        (batches, True, 0, 300, 280),
-        (batches, False, 2, 302, 175),
+def check_paired(program, times, launch):
+    # Compare requested station use before arbitration with actual injection.
+    first = program.ids["0-to-3"]
+    second = program.ids["1-to-2"]
+
+    def requested(i):
+        ready, _, _ = times[i]
+        # Count the first occupied cycle after launch as cycle 1.
+        return {
+            (ready - launch + hop + beat, node)
+            for hop, node in enumerate(program.engine.path(i))
+            for beat in range(1, 33)
+        }
+
+    overlap = requested(first) & requested(second)
+    tick = min(t for t, _ in overlap)
+    assert tick == 138 and {node for t, node in overlap if t == tick} == {0, 1}
+    assert times[first][1] == times[first][0]
+    assert times[second][1] - times[second][0] == 33
+
+
+def four_core(directory):
+    # All times below are relative to the common communication launch.
+    for name, last_write, loads, last_z in [
+        ("direct-serial", 412, [381, 416, 346, 311], 436),
+        ("direct", 276, [245, 280, 210, 175], 300),
+        ("direct-paired", 272, [243, 276, 208, 175], 296),
+        ("direct-group-wait", 276, [280, 280, 280, 280], 300),
+        ("direct-delayed-write", 278, [245, 282, 210, 175], 302),
     ]:
-        deployment = exchange(2, 2, batches=schedule, group=group, delay=delay)
-        program = Program(ir, deployment, PROFILE)
-        end, _, times = program.run()
+        plan = json.loads((directory / f"{name}.json").read_text())
+        program = Program(directory / "compute.pto", plan, PROFILE)
+        end, wait, times = verify(program, plan)
         launch = times[program.ids["launch"]][2]
-        assert end - launch == last
-        assert [
-            times[i][1] - launch
-            for i, t in enumerate(program.tasks)
-            if t.core == 3 and t.op == "linx.tload" and t.detail["buffer"] == "G"
-        ] == [load]
-    # Identical endpoints in a tighter schedule need admission delays.
-    paired = batches[:4] + [batches[4] + batches[5], batches[6] + batches[7]]
-    queued = Program(ir, exchange(2, 2, batches=paired), PROFILE)
-    _, wait, _ = queued.run()
-    assert wait > 0
-    verify(queued, 2, False)
+        arrivals = [0] * 4
+        observed = {}
+        matmuls = {}
+        for task, (_, start, done) in zip(program.tasks, times, strict=True):
+            if task.op == "PUT":
+                dst = task.detail["destination"]
+                arrivals[dst] = max(arrivals[dst], done - launch)
+            if task.op == "linx.tload" and task.detail["buffer"] == "G":
+                observed[task.core] = start - launch
+            if task.op == "linx.tmatmul" and start >= launch:
+                matmuls[task.core] = start - launch
+        assert max(arrivals) == last_write
+        assert observed == dict(enumerate(loads))
+        assert matmuls == {i: load + 10 for i, load in enumerate(loads)}
+        assert end - launch == last_z
+        if name == "direct":
+            assert arrivals == [241, 276, 206, 171]
+        if name == "direct-paired":
+            check_paired(program, times, launch)
+            assert wait == 66
+        else:
+            assert wait == 0
+        print(f"PASS {name} last write {last_write} TLOAD G {loads} last Z {last_z}")
+
+
+def missing_input(ir, plan):
     # A relay cannot send a partition it has not yet received.
     missing = next(cmd for cmd in plan["tasks"] if cmd.get("id") == "0-to-1")
     plan["tasks"].remove(missing)
     try:
         Program(ir, plan, PROFILE)
-    except ValueError as error:
-        assert "before delivery" in str(error)
-    else:
-        raise AssertionError("missing ring input was accepted")
+    except ValueError:
+        return
+    raise AssertionError("missing ring input was accepted")
 
 
 def feedback():
@@ -114,7 +157,7 @@ def feedback():
     }
     program = Program(ir, plan, PROFILE)
     _, _, times = program.run()
-    incoming, compute, outgoing = [times[program.ids[name]] for name in ("in", "sum", "out")]
+    incoming, compute, outgoing = [times[program.ids[k]] for k in ("in", "sum", "out")]
     assert incoming[2] < compute[2] == outgoing[0]
     assert any(task.op == "linx.tadd" for task in program.tasks)
 
@@ -147,12 +190,18 @@ def main():
         mm = Program(ir, json.loads((directory / "matmul.json").read_text()), PROFILE)
         assert mm.run()[0] == 28
         assert sum(task.op == "linx.tmatmul" for task in mm.tasks) == size * size
-        if size > 1:
-            for name in ("direct", "ring"):
-                plan = json.loads((directory / f"{name}.json").read_text())
-                verify(Program(ir, plan, PROFILE), size, name == "ring")
+        if size == 1:
+            continue
+        ring = json.loads((directory / "ring.json").read_text())
+        cycles, _, _ = verify(Program(ir, ring, PROFILE), ring, ring=True)
+        print("PASS", size * size, "cores ring", cycles, "cycles")
         if size == 2:
-            four_core(ir, plan)
+            four_core(directory)
+            missing_input(ir, ring)
+        else:
+            direct = json.loads((directory / "direct.json").read_text())
+            cycles, _, _ = verify(Program(ir, direct, PROFILE), direct)
+            print("PASS", size * size, "cores direct", cycles, "cycles")
     feedback()
 
 

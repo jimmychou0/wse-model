@@ -92,5 +92,5 @@ gate are described in
 | [0006 The model reports two roofline verdicts, not one](0006-two-roofline-verdicts.md) | accepted | — | `wse_model/core/cube.py`, `wse_model/analysis/roofline.py` |
 | [0007 WSE 白皮书采用 SuperscalarNPU 核](0007-superscalarnpu-whitepaper.md) | accepted（白皮书方向；接口提案） | Q13–Q16 保持待定 | 白皮书 v0.2；模型未迁移 |
 | [0008 WSE-Lite 仿真执行边界](0008-wse-lite-execution-boundary.md) | accepted | — | WSE-Lite device, driver, loader and offline analysis |
-| [0009 四核直发与 TileSim](0009-allgather-direct.md) | experimental | 2×2 PGAS timing | WSE-Lite allgather only |
+| [0009 四核直发 AllGather 对照](0009-allgather-direct.md) | experimental | 2×2 PGAS timing | WSE-Lite tile workloads |
 | [0010 Linx 计算与核间传输](0010-tile-simulation.md) | experimental | Tile 级事件仿真 | WSE-Lite tile |

@@ -5,20 +5,17 @@ target=soc
 if [[ ${1:-} == --target ]]; then target=${2:?missing target}; shift 2; fi
 case "${1:-}" in
   ""|--emit-only|--sim-only) ;;
-  *) echo "usage: bash build.sh [--target core|soc|allgather|tile] [--emit-only|--sim-only]" >&2; exit 2 ;;
+  *) echo "usage: bash build.sh [--target core|soc|tile] [--emit-only|--sim-only]" >&2; exit 2 ;;
 esac
 cli() { stage "$1" "$PYC_LOCAL_PYTHON" -m pycircuit.cli "${@:2}"; }
 out="$PWD/build"
 sources=(config types core/{memory,pgas,pe,dma,core,program,syncport} generated/syncsram)
 flags=()
-driver=driver/driver.cpp
 case "$target" in
   core) top=standalone.Core; sources+=(core/standalone); out="$out/core"; flags+=(-DWSE_CORE_ONLY) ;;
   soc) top=mesh.Mesh; sources+=(calendar/{align,device,tx,rx,reduce,node,calendar,reservation} soc/{router,tile,mesh}) ;;
-  allgather) top=direct.AllGather; sources=(config types core/{pe,dma,program} soc/direct)
-       out="$out/allgather"; driver=tests/allgather_driver.cpp ;;
   tile) top=hop.Hop; sources=(soc/hop); out="$out/tile" ;;
-  *) echo "expected --target core, soc, allgather or tile" >&2; exit 2 ;;
+  *) echo "expected --target core, soc or tile" >&2; exit 2 ;;
 esac
 mkdir -p "$out/units" "$out/generated"
 if [[ "$target" == core || "$target" == soc ]]; then
@@ -49,9 +46,9 @@ if [[ "$target" == tile ]]; then
   exit 0
 fi
 stage compile-driver "$CXX" ${flags[@]+"${flags[@]}"} -O3 -std=c++20 -pthread -I"$PYC_LOCAL_ROOT/include" \
-  -I"$cpp" "$driver" @"$cpp/sources.rsp" \
+  -I"$cpp" driver/driver.cpp @"$cpp/sources.rsp" \
   "$PYC_BUILD_DIR/runtime/libpyc6_runtime.a" -o "$cpp/wse-task"
-if [[ ${1:-} == --sim-only || "$target" == allgather ]]; then exit 0; fi
+if [[ ${1:-} == --sim-only ]]; then exit 0; fi
 # No generated device objects or simulator runtime in the offline executable.
 stage compile-analysis "$CXX" ${flags[@]+"${flags[@]}"} -O3 -std=c++20 -I"$PYC_LOCAL_ROOT/include" \
   -I"$cpp" analysis/analyze.cpp -o "$cpp/wse-analyze"
